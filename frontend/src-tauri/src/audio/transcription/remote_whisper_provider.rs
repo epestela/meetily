@@ -111,7 +111,7 @@ impl RemoteWhisperProvider {
     pub fn with_options(base_url: String, model: Option<String>, api_key: Option<String>) -> Self {
         let configured_model = model.map(|m| m.trim().to_string()).filter(|m| !m.is_empty());
         let api_key = api_key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
-        let base_url = base_url.trim_end_matches('/').to_string();
+        let base_url = Self::normalize_base_url(&base_url);
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
             .build()
@@ -127,6 +127,21 @@ impl RemoteWhisperProvider {
             api_key,
             transcription_model: tokio::sync::OnceCell::new(),
         }
+    }
+
+    /// Reduce what the user typed to the bare server root. Endpoints are built as
+    /// `{base}/v1/...`, so a URL pasted as `https://host/v1` or even the full
+    /// `https://host/v1/audio/transcriptions` would otherwise become `/v1/v1/...`
+    /// and every probe would 404. Servers hosted under a sub-path
+    /// (`https://host/openai`) keep that prefix.
+    fn normalize_base_url(raw: &str) -> String {
+        let mut url = raw.trim().trim_end_matches('/');
+        for suffix in ["/audio/transcriptions", "/models", "/v1"] {
+            if let Some(stripped) = url.strip_suffix(suffix) {
+                url = stripped.trim_end_matches('/');
+            }
+        }
+        url.to_string()
     }
 
     /// Adds the bearer token (when configured) to a request.
@@ -452,6 +467,21 @@ mod tests {
                 None,
                 "sentinel {sentinel} must not reach the server"
             );
+        }
+    }
+
+    #[test]
+    fn base_url_is_reduced_to_the_server_root() {
+        for (input, expected) in [
+            ("http://host:8093", "http://host:8093"),
+            ("http://host:8093/", "http://host:8093"),
+            ("  https://host/v1  ", "https://host"),
+            ("https://host/v1/", "https://host"),
+            ("https://host/v1/audio/transcriptions", "https://host"),
+            ("https://host/v1/models", "https://host"),
+            ("https://host/openai/v1", "https://host/openai"),
+        ] {
+            assert_eq!(RemoteWhisperProvider::normalize_base_url(input), expected, "input: {input}");
         }
     }
 

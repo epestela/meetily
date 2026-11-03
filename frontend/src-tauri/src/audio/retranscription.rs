@@ -103,10 +103,14 @@ pub async fn start_retranscription<R: Runtime>(
     RETRANSCRIPTION_CANCELLED.store(false, Ordering::SeqCst);
 
     let use_parakeet = provider.as_deref() == Some("parakeet");
+    let use_remote = provider.as_deref() == Some("remoteWhisper");
     let result = run_retranscription(app.clone(), meeting_id.clone(), meeting_folder_path, language, model, provider).await;
 
-    // Unload the engine after the batch job (success, failure, or cancellation)
-    super::common::unload_engine_after_batch(use_parakeet).await;
+    // Unload the local engine after the batch job (success, failure, or cancellation).
+    // A remote server owns its own model lifecycle, so there is nothing to unload.
+    if !use_remote {
+        super::common::unload_engine_after_batch(use_parakeet).await;
+    }
 
     // Guard will automatically clear flag on drop
     // No need for manual: RETRANSCRIPTION_IN_PROGRESS.store(false, Ordering::SeqCst);
@@ -183,6 +187,7 @@ async fn run_retranscription<R: Runtime>(
 
     // Determine which provider to use (default to whisper)
     let use_parakeet = provider.as_deref() == Some("parakeet");
+    let use_remote = provider.as_deref() == Some("remoteWhisper");
 
     info!(
         "Starting retranscription for meeting {} with language {:?}, model {:?}, provider {:?}",
@@ -300,8 +305,13 @@ async fn run_retranscription<R: Runtime>(
     emit_progress(&app, &meeting_id, "transcribing", 25, "Loading transcription engine...");
 
     // Initialize the appropriate engine once (not per-segment)
-    let whisper_engine = if !use_parakeet {
+    let whisper_engine = if !use_parakeet && !use_remote {
         Some(get_or_init_whisper(&app, model.as_deref()).await?)
+    } else {
+        None
+    };
+    let remote_provider = if use_remote {
+        Some(build_remote_provider(&app).await?)
     } else {
         None
     };
@@ -369,7 +379,14 @@ async fn run_retranscription<R: Runtime>(
         }
 
         // Transcribe this segment
-        let (text, conf) = if use_parakeet {
+        let (text, conf) = if let Some(remote) = remote_provider.as_ref() {
+            use crate::audio::transcription::TranscriptionProvider;
+            let result = remote
+                .transcribe(segment.samples.clone(), language.clone())
+                .await
+                .map_err(|e| anyhow!("Remote Whisper transcription failed on segment {}: {}", i, e))?;
+            (result.text, result.confidence.unwrap_or(0.9f32))
+        } else if use_parakeet {
             let engine = parakeet_engine.as_ref().unwrap();
             let text = engine
                 .transcribe_audio(segment.samples.clone())
@@ -619,6 +636,44 @@ async fn get_configured_whisper_model<R: Runtime>(app: &AppHandle<R>) -> Result<
             Ok(DEFAULT_WHISPER_MODEL.to_string())
         }
     }
+}
+
+/// Build the remote Whisper provider from the saved settings (server URL, optional model, optional API key).
+/// Requires "Remote Whisper" to be the active transcription provider, since the server URL is stored with it.
+async fn build_remote_provider<R: Runtime>(
+    app: &AppHandle<R>,
+) -> Result<crate::audio::transcription::RemoteWhisperProvider> {
+    use crate::database::repositories::setting::SettingsRepository;
+
+    let app_state = app
+        .try_state::<AppState>()
+        .ok_or_else(|| anyhow!("App state not available"))?;
+    let pool = app_state.db_manager.pool();
+
+    let row: Option<(String, String)> =
+        sqlx::query_as("SELECT provider, model FROM transcript_settings WHERE id = '1'")
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| anyhow!("Failed to query transcript config: {}", e))?;
+
+    let base_url = match row {
+        Some((provider, url)) if provider == "remoteWhisper" && !url.trim().is_empty() => url,
+        _ => {
+            return Err(anyhow!(
+                "Remote Whisper is not configured. Select it as the transcription provider in Settings and enter the server URL."
+            ))
+        }
+    };
+
+    let api_key = SettingsRepository::get_transcript_api_key(pool, "remoteWhisper")
+        .await
+        .map_err(|e| anyhow!("Failed to read remote Whisper API key: {}", e))?;
+    let model = SettingsRepository::get_remote_whisper_model(pool)
+        .await
+        .map_err(|e| anyhow!("Failed to read remote Whisper model: {}", e))?;
+
+    info!("Retranscribing with remote Whisper server {}", base_url);
+    Ok(crate::audio::transcription::RemoteWhisperProvider::with_options(base_url, model, api_key))
 }
 
 /// Get or initialize the Parakeet engine, auto-loading the model if needed
