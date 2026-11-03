@@ -8,12 +8,14 @@ pub mod parakeet_provider;
 pub mod remote_whisper_provider;
 pub mod engine;
 pub mod worker;
+pub mod disabled_provider;
 
 // Re-export commonly used types
 pub use provider::{TranscriptionError, TranscriptionProvider, TranscriptResult};
 pub use whisper_provider::WhisperProvider;
 pub use parakeet_provider::ParakeetProvider;
 pub use remote_whisper_provider::RemoteWhisperProvider;
+pub use disabled_provider::DisabledProvider;
 pub use engine::{
     TranscriptionEngine,
     validate_transcription_model_ready,

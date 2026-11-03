@@ -123,6 +123,19 @@ export function useRecordingStart(
     }
   }, [getTranscriptConfig]);
 
+  // #338 / #519: with the 'disabled' provider selected there is no model to load,
+  // so the Parakeet readiness gate below must not block Start Recording — a
+  // machine that never downloaded a model is exactly the case this provider serves.
+  const isTranscriptionDisabled = useCallback(async (): Promise<boolean> => {
+    try {
+      const cfg = await invoke<{ provider?: string } | null>('api_get_transcript_config');
+      return cfg?.provider === 'disabled';
+    } catch (error) {
+      console.error('Failed to read transcript provider:', error);
+      return false;
+    }
+  }, []);
+
   // Check download status for the selected local transcription provider.
   const checkIfModelDownloading = useCallback(async (): Promise<boolean> => {
     try {
@@ -184,7 +197,7 @@ export function useRecordingStart(
       console.log('handleRecordingStart called - checking selected transcription model status');
 
       // Check the selected transcription model before starting.
-      const modelReady = await checkModelReady();
+      const modelReady = (await isTranscriptionDisabled()) || (await checkModelReady());
       if (!modelReady) {
         await reportModelNotReady('home_page');
         setStatus(RecordingStatus.IDLE);
@@ -249,7 +262,7 @@ export function useRecordingStart(
     } finally {
       isStartingRef.current = false;
     }
-  }, [generateMeetingTitle, setMeetingTitle, setIsRecording, clearTranscripts, setIsMeetingActive, checkModelReady, reportModelNotReady, selectedDevices, setStatus]);
+  }, [generateMeetingTitle, setMeetingTitle, setIsRecording, clearTranscripts, setIsMeetingActive, checkModelReady, isTranscriptionDisabled, reportModelNotReady, selectedDevices, setStatus]);
 
   // Check for autoStartRecording flag and start recording automatically
   useEffect(() => {
@@ -262,7 +275,7 @@ export function useRecordingStart(
           sessionStorage.removeItem('autoStartRecording'); // Clear the flag
 
           // Check the selected transcription model before starting.
-          const modelReady = await checkModelReady();
+          const modelReady = (await isTranscriptionDisabled()) || (await checkModelReady());
           if (!modelReady) {
             await reportModelNotReady('sidebar_auto');
             setStatus(RecordingStatus.IDLE);
@@ -329,7 +342,7 @@ export function useRecordingStart(
     setIsRecording,
     clearTranscripts,
     setIsMeetingActive,
-    checkModelReady,
+    checkModelReady, isTranscriptionDisabled,
     reportModelNotReady,
     showModal,
     setStatus,
@@ -347,7 +360,7 @@ export function useRecordingStart(
       setIsAutoStarting(true);
 
       // Check the selected transcription model before starting.
-      const modelReady = await checkModelReady();
+      const modelReady = (await isTranscriptionDisabled()) || (await checkModelReady());
       if (!modelReady) {
         await reportModelNotReady('sidebar_direct');
         setStatus(RecordingStatus.IDLE);
@@ -415,7 +428,7 @@ export function useRecordingStart(
     setIsRecording,
     clearTranscripts,
     setIsMeetingActive,
-    checkModelReady,
+    checkModelReady, isTranscriptionDisabled,
     reportModelNotReady,
     showModal,
     setStatus,
