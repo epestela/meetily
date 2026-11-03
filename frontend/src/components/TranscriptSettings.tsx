@@ -38,6 +38,11 @@ export function TranscriptSettings({ transcriptModelConfig, setTranscriptModelCo
     const [serverUrlError, setServerUrlError] = useState<string | null>(null);
     const [healthCheckStatus, setHealthCheckStatus] = useState<'idle' | 'checking' | 'reachable' | 'unreachable' | 'error'>('idle');
     const [healthCheckError, setHealthCheckError] = useState<string | null>(null);
+    // Remote Whisper: optional model name (blank = auto-discover) and API key (blank = none).
+    const [remoteModelDraft, setRemoteModelDraft] = useState<string>('');
+    const [remoteApiKeyDraft, setRemoteApiKeyDraft] = useState<string>('');
+    const [persistedRemote, setPersistedRemote] = useState<{ model: string; apiKey: string }>({ model: '', apiKey: '' });
+    const [showRemoteApiKey, setShowRemoteApiKey] = useState<boolean>(false);
 
     // Mirrors the latest transcriptModelConfig without pulling it into the
     // provider-switch effect's dependency array (same pattern as WhisperModelManager's autoSaveRef).
@@ -64,6 +69,13 @@ export function TranscriptSettings({ transcriptModelConfig, setTranscriptModelCo
         setServerUrlError(null);
         setHealthCheckStatus('idle');
         setHealthCheckError(null);
+        invoke<{ model: string; apiKey: string }>('api_get_remote_whisper_settings')
+            .then((saved) => {
+                setRemoteModelDraft(saved.model || '');
+                setRemoteApiKeyDraft(saved.apiKey || '');
+                setPersistedRemote({ model: saved.model || '', apiKey: saved.apiKey || '' });
+            })
+            .catch((error) => console.error('Failed to load remote Whisper settings:', error));
     }, [uiProvider]);
 
     useEffect(() => {
@@ -153,7 +165,8 @@ export function TranscriptSettings({ transcriptModelConfig, setTranscriptModelCo
 
     const trimmedServerUrl = serverUrlDraft.trim();
     const isServerUrlPersisted = transcriptModelConfig.provider === 'remoteWhisper' && transcriptModelConfig.model === trimmedServerUrl;
-    const isServerUrlSaveDisabled = !trimmedServerUrl || !isValidServerUrl(trimmedServerUrl) || isServerUrlPersisted || serverUrlStatus === 'saving';
+    const isRemoteExtrasPersisted = remoteModelDraft.trim() === persistedRemote.model && remoteApiKeyDraft.trim() === persistedRemote.apiKey;
+    const isServerUrlSaveDisabled = !trimmedServerUrl || !isValidServerUrl(trimmedServerUrl) || (isServerUrlPersisted && isRemoteExtrasPersisted) || serverUrlStatus === 'saving';
 
     // Persists the Remote Whisper server URL. Shared by the Save button, blur, and Enter
     // so validation/skip-if-unchanged logic lives in one place. The "model" field is
@@ -178,7 +191,8 @@ export function TranscriptSettings({ transcriptModelConfig, setTranscriptModelCo
             return;
         }
 
-        if (transcriptModelConfig.provider === 'remoteWhisper' && transcriptModelConfig.model === trimmed) {
+        const urlUnchanged = transcriptModelConfig.provider === 'remoteWhisper' && transcriptModelConfig.model === trimmed;
+        if (urlUnchanged && isRemoteExtrasPersisted) {
             // Nothing changed since the last persisted value - avoid a redundant write.
             setServerUrlStatus('saved');
             setServerUrlError(null);
@@ -188,18 +202,26 @@ export function TranscriptSettings({ transcriptModelConfig, setTranscriptModelCo
         setServerUrlStatus('saving');
         setServerUrlError(null);
         try {
-            await invoke('api_save_transcript_config', {
-                provider: 'remoteWhisper',
-                model: trimmed,
-                apiKey: null,
-            });
-            // Keep provider in sync even if the user only re-selected remoteWhisper
-            // without retyping the URL - this was the original persistence gap.
-            setTranscriptModelConfig({
-                ...transcriptModelConfig,
-                provider: 'remoteWhisper',
-                model: trimmed,
-            });
+            if (!urlUnchanged) {
+                await invoke('api_save_transcript_config', {
+                    provider: 'remoteWhisper',
+                    model: trimmed,
+                    apiKey: null,
+                });
+                // Keep provider in sync even if the user only re-selected remoteWhisper
+                // without retyping the URL - this was the original persistence gap.
+                setTranscriptModelConfig({
+                    ...transcriptModelConfig,
+                    provider: 'remoteWhisper',
+                    model: trimmed,
+                });
+            }
+            const savedModel = remoteModelDraft.trim();
+            const savedKey = remoteApiKeyDraft.trim();
+            await invoke('api_save_remote_whisper_settings', { model: savedModel, apiKey: savedKey });
+            setPersistedRemote({ model: savedModel, apiKey: savedKey });
+            setRemoteModelDraft(savedModel);
+            setRemoteApiKeyDraft(savedKey);
             setServerUrlStatus('saved');
         } catch (error) {
             console.error('Failed to save remote Whisper server URL:', error);
@@ -226,7 +248,7 @@ export function TranscriptSettings({ transcriptModelConfig, setTranscriptModelCo
         setHealthCheckStatus('checking');
         setHealthCheckError(null);
         try {
-            const reachable = await invoke('remote_whisper_check_health', { baseUrl: trimmed }) as boolean;
+            const reachable = await invoke('remote_whisper_check_health', { baseUrl: trimmed, apiKey: remoteApiKeyDraft.trim() || null }) as boolean;
             setHealthCheckStatus(reachable ? 'reachable' : 'unreachable');
         } catch (error) {
             console.error('Remote Whisper health check failed:', error);
@@ -360,6 +382,63 @@ export function TranscriptSettings({ transcriptModelConfig, setTranscriptModelCo
                                 placeholder="http://192.168.1.100:8093"
                             />
 
+                            <Label className="block text-sm font-medium text-gray-700 mt-3 mb-1">
+                                Model name <span className="font-normal text-gray-400">(optional)</span>
+                            </Label>
+                            <Input
+                                type="text"
+                                className="mx-1 focus:ring-1 focus:ring-blue-500 focus:border-blue-500"
+                                value={remoteModelDraft}
+                                onChange={(e) => {
+                                    setRemoteModelDraft(e.target.value);
+                                    if (serverUrlStatus !== 'idle') {
+                                        setServerUrlStatus('idle');
+                                        setServerUrlError(null);
+                                    }
+                                }}
+                                onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                        e.preventDefault();
+                                        void saveServerUrl();
+                                    }
+                                }}
+                                placeholder="e.g. whisper-1 or Systran/faster-whisper-large-v3 (blank = auto-detect)"
+                            />
+
+                            <Label className="block text-sm font-medium text-gray-700 mt-3 mb-1">
+                                API key <span className="font-normal text-gray-400">(optional)</span>
+                            </Label>
+                            <div className="flex items-center gap-2 mx-1">
+                                <Input
+                                    type={showRemoteApiKey ? 'text' : 'password'}
+                                    autoComplete="off"
+                                    className="focus:ring-1 focus:ring-blue-500 focus:border-blue-500"
+                                    value={remoteApiKeyDraft}
+                                    onChange={(e) => {
+                                        setRemoteApiKeyDraft(e.target.value);
+                                        if (serverUrlStatus !== 'idle') {
+                                            setServerUrlStatus('idle');
+                                            setServerUrlError(null);
+                                        }
+                                    }}
+                                    onKeyDown={(e) => {
+                                        if (e.key === 'Enter') {
+                                            e.preventDefault();
+                                            void saveServerUrl();
+                                        }
+                                    }}
+                                    placeholder="Sent as Authorization: Bearer <key>"
+                                />
+                                <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={() => setShowRemoteApiKey((v) => !v)}
+                                >
+                                    {showRemoteApiKey ? 'Hide' : 'Show'}
+                                </Button>
+                            </div>
+
                             <div className="mt-2 mx-1 flex items-center gap-2">
                                 <Button
                                     type="button"
@@ -429,7 +508,8 @@ export function TranscriptSettings({ transcriptModelConfig, setTranscriptModelCo
 
                             <p className="mt-1 mx-1 text-xs text-gray-500">
                                 Base URL of an OpenAI-compatible <code>/v1/audio/transcriptions</code> server
-                                (e.g. a self-hosted faster-whisper instance). No API key required.
+                                (e.g. a self-hosted faster-whisper instance, LocalAI, or a hosted service). The model name and
+                                API key are optional: leave the model blank to auto-detect it from <code>/v1/models</code>.
                             </p>
                         </div>
                     )}

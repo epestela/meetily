@@ -172,6 +172,43 @@ impl SettingsRepository {
         Ok(())
     }
 
+    /// Model name configured for the remote Whisper provider (None/empty = auto-discover).
+    pub async fn get_remote_whisper_model(
+        pool: &SqlitePool,
+    ) -> std::result::Result<Option<String>, sqlx::Error> {
+        let model: Option<Option<String>> =
+            sqlx::query_scalar("SELECT remoteWhisperModel FROM transcript_settings WHERE id = '1' LIMIT 1")
+                .fetch_optional(pool)
+                .await?;
+        Ok(model.flatten().filter(|m| !m.trim().is_empty()))
+    }
+
+    /// Saves the remote Whisper model name and API key. Empty values clear the column.
+    /// Does not touch the active provider or the server URL.
+    pub async fn save_remote_whisper_settings(
+        pool: &SqlitePool,
+        model: &str,
+        api_key: &str,
+    ) -> std::result::Result<(), sqlx::Error> {
+        let model = model.trim();
+        let api_key = api_key.trim();
+        sqlx::query(
+            r#"
+            INSERT INTO transcript_settings (id, provider, model, remoteWhisperModel, remoteWhisperApiKey)
+            VALUES ('1', 'parakeet', $1, $2, $3)
+            ON CONFLICT(id) DO UPDATE SET
+                remoteWhisperModel = excluded.remoteWhisperModel,
+                remoteWhisperApiKey = excluded.remoteWhisperApiKey
+            "#,
+        )
+        .bind(crate::config::DEFAULT_PARAKEET_MODEL)
+        .bind(if model.is_empty() { None } else { Some(model) })
+        .bind(if api_key.is_empty() { None } else { Some(api_key) })
+        .execute(pool)
+        .await?;
+        Ok(())
+    }
+
     pub async fn save_transcript_api_key(
         pool: &SqlitePool,
         provider: &str,
@@ -180,7 +217,7 @@ impl SettingsRepository {
         let api_key_column = match provider {
             "localWhisper" => "whisperApiKey",
             "parakeet" => return Ok(()), // Parakeet doesn't need an API key, return early
-            "remoteWhisper" => return Ok(()), // Self-hosted server, no API key
+            "remoteWhisper" => "remoteWhisperApiKey", // optional bearer token for the remote server
             "deepgram" => "deepgramApiKey",
             "elevenLabs" => "elevenLabsApiKey",
             "groq" => "groqApiKey",
@@ -213,7 +250,7 @@ impl SettingsRepository {
         let api_key_column = match provider {
             "localWhisper" => "whisperApiKey",
             "parakeet" => return Ok(None), // Parakeet doesn't need an API key
-            "remoteWhisper" => return Ok(None), // Self-hosted server, no API key
+            "remoteWhisper" => "remoteWhisperApiKey", // optional bearer token for the remote server
             // #338 / #519: the disabled provider has no API-key column, so the
             // catch-all below would return Err and make api_get_transcript_config
             // fail for the entire config. The frontend reads that as "provider

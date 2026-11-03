@@ -101,8 +101,11 @@ export function useRecordingStart(
 
       // A remote server owns its model lifecycle: "ready" means reachable.
       if (provider === REMOTE_WHISPER_PROVIDER) {
+        const remoteApiKey = model
+          ? (await invoke<{ apiKey?: string }>('api_get_remote_whisper_settings').catch(() => null))?.apiKey || null
+          : null;
         const reachable = model
-          ? await invoke<boolean>('remote_whisper_check_health', { baseUrl: model }).catch(() => false)
+          ? await invoke<boolean>('remote_whisper_check_health', { baseUrl: model, apiKey: remoteApiKey }).catch(() => false)
           : false;
         if (!reachable) unreachableRemoteUrlRef.current = model;
         return reachable;

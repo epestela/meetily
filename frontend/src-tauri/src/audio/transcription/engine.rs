@@ -160,7 +160,11 @@ pub async fn validate_transcription_model_ready<R: Runtime>(app: &AppHandle<R>) 
                 // (e.g. "http://192.168.1.100:8093") — see RemoteWhisperProvider.
                 let base_url = config.model.clone();
                 info!("🔍 Validating remote Whisper server at {}...", base_url);
-                let provider = crate::audio::transcription::RemoteWhisperProvider::new(base_url.clone());
+                let provider = crate::audio::transcription::RemoteWhisperProvider::with_options(
+                    base_url.clone(),
+                    remote_whisper_model(app).await,
+                    config.api_key.clone(),
+                );
                 if provider.is_model_loaded().await {
                     info!("✅ Remote Whisper server at {} is reachable", base_url);
                     Ok(())
@@ -180,6 +184,15 @@ pub async fn validate_transcription_model_ready<R: Runtime>(app: &AppHandle<R>) 
             }
         }
     }
+
+/// Model name configured for the remote Whisper provider (None = auto-discover).
+async fn remote_whisper_model<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
+    let state = app.try_state::<crate::state::AppState>()?;
+    crate::database::repositories::setting::SettingsRepository::get_remote_whisper_model(state.db_manager.pool())
+        .await
+        .ok()
+        .flatten()
+}
 
 /// Get or initialize the appropriate transcription engine based on provider configuration
 pub async fn get_or_init_transcription_engine<R: Runtime>(
@@ -257,7 +270,11 @@ pub async fn get_or_init_transcription_engine<R: Runtime>(
                 // The "model" field is repurposed to hold the remote server's base URL.
                 let base_url = config.model.clone();
                 info!("🌐 Initializing remote Whisper provider ({})", base_url);
-                let provider = crate::audio::transcription::RemoteWhisperProvider::new(base_url);
+                let provider = crate::audio::transcription::RemoteWhisperProvider::with_options(
+                    base_url,
+                    remote_whisper_model(app).await,
+                    config.api_key.clone(),
+                );
                 Ok(TranscriptionEngine::Provider(std::sync::Arc::new(provider)))
             }
             "disabled" | "none" | "" => {

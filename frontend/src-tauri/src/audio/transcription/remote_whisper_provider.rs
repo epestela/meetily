@@ -90,6 +90,10 @@ pub struct RemoteWhisperProvider {
     base_url: String,
     client: reqwest::Client,
     model_label: String,
+    /// Explicit model name from settings. When set, `/v1/models` discovery is skipped.
+    configured_model: Option<String>,
+    /// Optional bearer token, sent as `Authorization: Bearer <key>` on every request.
+    api_key: Option<String>,
     /// Auto-discovered `model` value for `/v1/audio/transcriptions`, resolved
     /// lazily on the first `transcribe` call and cached for the rest of this
     /// provider's lifetime. `OnceCell` rather than a `Mutex` because the slow
@@ -100,6 +104,13 @@ pub struct RemoteWhisperProvider {
 
 impl RemoteWhisperProvider {
     pub fn new(base_url: String) -> Self {
+        Self::with_options(base_url, None, None)
+    }
+
+    /// `model`: explicit model name (None/blank = auto-discover). `api_key`: optional bearer token.
+    pub fn with_options(base_url: String, model: Option<String>, api_key: Option<String>) -> Self {
+        let configured_model = model.map(|m| m.trim().to_string()).filter(|m| !m.is_empty());
+        let api_key = api_key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
         let base_url = base_url.trim_end_matches('/').to_string();
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
@@ -112,7 +123,17 @@ impl RemoteWhisperProvider {
             base_url,
             client,
             model_label,
+            configured_model,
+            api_key,
             transcription_model: tokio::sync::OnceCell::new(),
+        }
+    }
+
+    /// Adds the bearer token (when configured) to a request.
+    fn authed(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        match &self.api_key {
+            Some(key) => req.bearer_auth(key),
+            None => req,
         }
     }
 
@@ -136,6 +157,9 @@ impl RemoteWhisperProvider {
     /// server that was still booting when the meeting started doesn't pin
     /// the whole meeting to the guessed default.
     async fn resolve_transcription_model(&self) -> String {
+        if let Some(model) = &self.configured_model {
+            return model.clone();
+        }
         match self
             .transcription_model
             .get_or_try_init(|| self.discover_transcription_model())
@@ -167,8 +191,7 @@ impl RemoteWhisperProvider {
         let url = self.models_endpoint();
 
         let response = self
-            .client
-            .get(&url)
+            .authed(self.client.get(&url))
             .timeout(Duration::from_secs(HEALTH_TIMEOUT_SECS))
             .send()
             .await
@@ -327,8 +350,7 @@ impl TranscriptionProvider for RemoteWhisperProvider {
         }
 
         let response = self
-            .client
-            .post(self.endpoint())
+            .authed(self.client.post(self.endpoint()))
             .multipart(form)
             .send()
             .await
@@ -374,8 +396,7 @@ impl TranscriptionProvider for RemoteWhisperProvider {
         for path in ["/health", "/v1/models"] {
             let url = format!("{}{}", self.base_url, path);
             let reachable = matches!(
-                self.client
-                    .get(&url)
+                self.authed(self.client.get(&url))
                     .timeout(Duration::from_secs(HEALTH_TIMEOUT_SECS))
                     .send()
                     .await,
@@ -406,12 +427,15 @@ impl TranscriptionProvider for RemoteWhisperProvider {
 /// Deliberately reuses `TranscriptionProvider::is_model_loaded` so that what we
 /// validate here is exactly what `validate_transcription_model_ready` checks later.
 #[tauri::command]
-pub async fn remote_whisper_check_health(base_url: String) -> Result<bool, String> {
+pub async fn remote_whisper_check_health(
+    base_url: String,
+    api_key: Option<String>,
+) -> Result<bool, String> {
     if base_url.trim().is_empty() {
         return Err("Server URL is empty".to_string());
     }
 
-    let provider = RemoteWhisperProvider::new(base_url);
+    let provider = RemoteWhisperProvider::with_options(base_url, None, api_key);
     Ok(provider.is_model_loaded().await)
 }
 
