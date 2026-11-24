@@ -183,25 +183,40 @@ impl SettingsRepository {
         Ok(model.flatten().filter(|m| !m.trim().is_empty()))
     }
 
-    /// Saves the remote Whisper model name and API key. Empty values clear the column.
-    /// Does not touch the active provider or the server URL.
+    /// Last saved remote Whisper server URL, kept even when another provider is active.
+    pub async fn get_remote_whisper_url(
+        pool: &SqlitePool,
+    ) -> std::result::Result<Option<String>, sqlx::Error> {
+        let url: Option<Option<String>> =
+            sqlx::query_scalar("SELECT remoteWhisperUrl FROM transcript_settings WHERE id = '1' LIMIT 1")
+                .fetch_optional(pool)
+                .await?;
+        Ok(url.flatten().filter(|u| !u.trim().is_empty()))
+    }
+
+    /// Saves the remote Whisper server URL, model name and API key. Empty values clear the
+    /// column. Does not touch the active provider or `model`.
     pub async fn save_remote_whisper_settings(
         pool: &SqlitePool,
+        url: &str,
         model: &str,
         api_key: &str,
     ) -> std::result::Result<(), sqlx::Error> {
+        let url = url.trim();
         let model = model.trim();
         let api_key = api_key.trim();
         sqlx::query(
             r#"
-            INSERT INTO transcript_settings (id, provider, model, remoteWhisperModel, remoteWhisperApiKey)
-            VALUES ('1', 'parakeet', $1, $2, $3)
+            INSERT INTO transcript_settings (id, provider, model, remoteWhisperUrl, remoteWhisperModel, remoteWhisperApiKey)
+            VALUES ('1', 'parakeet', $1, $2, $3, $4)
             ON CONFLICT(id) DO UPDATE SET
+                remoteWhisperUrl = excluded.remoteWhisperUrl,
                 remoteWhisperModel = excluded.remoteWhisperModel,
                 remoteWhisperApiKey = excluded.remoteWhisperApiKey
             "#,
         )
         .bind(crate::config::DEFAULT_PARAKEET_MODEL)
+        .bind(if url.is_empty() { None } else { Some(url) })
         .bind(if model.is_empty() { None } else { Some(model) })
         .bind(if api_key.is_empty() { None } else { Some(api_key) })
         .execute(pool)

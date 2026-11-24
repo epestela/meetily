@@ -41,7 +41,7 @@ export function TranscriptSettings({ transcriptModelConfig, setTranscriptModelCo
     // Remote Whisper: optional model name (blank = auto-discover) and API key (blank = none).
     const [remoteModelDraft, setRemoteModelDraft] = useState<string>('');
     const [remoteApiKeyDraft, setRemoteApiKeyDraft] = useState<string>('');
-    const [persistedRemote, setPersistedRemote] = useState<{ model: string; apiKey: string }>({ model: '', apiKey: '' });
+    const [persistedRemote, setPersistedRemote] = useState<{ url: string; model: string; apiKey: string }>({ url: '', model: '', apiKey: '' });
     const [showRemoteApiKey, setShowRemoteApiKey] = useState<boolean>(false);
 
     // Mirrors the latest transcriptModelConfig without pulling it into the
@@ -69,11 +69,16 @@ export function TranscriptSettings({ transcriptModelConfig, setTranscriptModelCo
         setServerUrlError(null);
         setHealthCheckStatus('idle');
         setHealthCheckError(null);
-        invoke<{ model: string; apiKey: string }>('api_get_remote_whisper_settings')
+        invoke<{ url: string; model: string; apiKey: string }>('api_get_remote_whisper_settings')
             .then((saved) => {
+                // The active URL lives in transcriptModelConfig.model only while remoteWhisper is
+                // the provider; otherwise restore the last saved URL so switching back keeps it.
+                if (transcriptModelConfigRef.current.provider !== 'remoteWhisper') {
+                    setServerUrlDraft(saved.url || '');
+                }
                 setRemoteModelDraft(saved.model || '');
                 setRemoteApiKeyDraft(saved.apiKey || '');
-                setPersistedRemote({ model: saved.model || '', apiKey: saved.apiKey || '' });
+                setPersistedRemote({ url: saved.url || '', model: saved.model || '', apiKey: saved.apiKey || '' });
             })
             .catch((error) => console.error('Failed to load remote Whisper settings:', error));
     }, [uiProvider]);
@@ -165,7 +170,7 @@ export function TranscriptSettings({ transcriptModelConfig, setTranscriptModelCo
 
     const trimmedServerUrl = serverUrlDraft.trim();
     const isServerUrlPersisted = transcriptModelConfig.provider === 'remoteWhisper' && transcriptModelConfig.model === trimmedServerUrl;
-    const isRemoteExtrasPersisted = remoteModelDraft.trim() === persistedRemote.model && remoteApiKeyDraft.trim() === persistedRemote.apiKey;
+    const isRemoteExtrasPersisted = trimmedServerUrl === persistedRemote.url && remoteModelDraft.trim() === persistedRemote.model && remoteApiKeyDraft.trim() === persistedRemote.apiKey;
     const isServerUrlSaveDisabled = !trimmedServerUrl || !isValidServerUrl(trimmedServerUrl) || (isServerUrlPersisted && isRemoteExtrasPersisted) || serverUrlStatus === 'saving';
 
     // Persists the Remote Whisper server URL. Shared by the Save button, blur, and Enter
@@ -218,8 +223,8 @@ export function TranscriptSettings({ transcriptModelConfig, setTranscriptModelCo
             }
             const savedModel = remoteModelDraft.trim();
             const savedKey = remoteApiKeyDraft.trim();
-            await invoke('api_save_remote_whisper_settings', { model: savedModel, apiKey: savedKey });
-            setPersistedRemote({ model: savedModel, apiKey: savedKey });
+            await invoke('api_save_remote_whisper_settings', { url: trimmed, model: savedModel, apiKey: savedKey });
+            setPersistedRemote({ url: trimmed, model: savedModel, apiKey: savedKey });
             setRemoteModelDraft(savedModel);
             setRemoteApiKeyDraft(savedKey);
             setServerUrlStatus('saved');
