@@ -8,7 +8,7 @@ export interface RawModelInfo {
 }
 
 export interface ModelOption {
-  provider: 'whisper' | 'parakeet';
+  provider: 'whisper' | 'parakeet' | 'remoteWhisper';
   name: string;
   displayName: string;
   size_mb: number;
@@ -28,7 +28,11 @@ interface TranscriptModelConfig {
  * @param transcriptModelConfig - User's saved model configuration from context
  * @returns Object containing available models, selected model key, loading state, and fetch function
  */
-export function useTranscriptionModels(transcriptModelConfig: TranscriptModelConfig | undefined) {
+export function useTranscriptionModels(
+  transcriptModelConfig: TranscriptModelConfig | undefined,
+  options?: { includeRemote?: boolean }
+) {
+  const includeRemote = options?.includeRemote ?? false;
   const [availableModels, setAvailableModels] = useState<ModelOption[]>([]);
   const [selectedModelKey, setSelectedModelKey] = useState<string>('');
   const [loadingModels, setLoadingModels] = useState(false);
@@ -77,6 +81,16 @@ export function useTranscriptionModels(transcriptModelConfig: TranscriptModelCon
       console.error('Failed to fetch Parakeet models:', err);
     }
 
+    // Remote Whisper server: only offered when it is the active provider (its URL is stored with it)
+    if (includeRemote && transcriptModelConfig?.provider === 'remoteWhisper' && transcriptModelConfig.model) {
+      allModels.push({
+        provider: 'remoteWhisper',
+        name: transcriptModelConfig.model,
+        displayName: `🖥️ Remote Whisper: ${transcriptModelConfig.model}`,
+        size_mb: 0,
+      });
+    }
+
     setAvailableModels(allModels);
 
     // Set default model based on user's saved configuration
@@ -88,7 +102,8 @@ export function useTranscriptionModels(transcriptModelConfig: TranscriptModelCon
     const configuredMatch = allModels.find(
       (m) =>
         (configuredProvider === 'localWhisper' && m.provider === 'whisper' && m.name === configuredModel) ||
-        (configuredProvider === 'parakeet' && m.provider === 'parakeet' && m.name === configuredModel)
+        (configuredProvider === 'parakeet' && m.provider === 'parakeet' && m.name === configuredModel) ||
+        (configuredProvider === 'remoteWhisper' && m.provider === 'remoteWhisper' && m.name === configuredModel)
     );
 
     // Only set default model if user hasn't manually selected one
@@ -103,7 +118,7 @@ export function useTranscriptionModels(transcriptModelConfig: TranscriptModelCon
     }
 
     setLoadingModels(false);
-  }, [transcriptModelConfig]);
+  }, [transcriptModelConfig, includeRemote]);
 
   // Reset user selection tracking (call when dialog opens fresh)
   const resetSelection = useCallback(() => {

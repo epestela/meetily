@@ -846,6 +846,8 @@ pub fn run() {
             api::api_get_transcript_config,
             api::api_save_transcript_config,
             api::api_get_transcript_api_key,
+            api::api_get_remote_whisper_settings,
+            api::api_save_remote_whisper_settings,
             api::api_delete_meeting,
             api::api_get_meeting,
             api::api_get_meeting_metadata,
@@ -938,6 +940,7 @@ pub fn run() {
             onboarding::save_onboarding_status_cmd,
             onboarding::reset_onboarding_status_cmd,
             onboarding::complete_onboarding,
+            audio::transcription::remote_whisper_provider::remote_whisper_check_health,
             // System settings commands
             #[cfg(target_os = "macos")]
             utils::open_system_settings,

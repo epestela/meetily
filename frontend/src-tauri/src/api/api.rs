@@ -709,6 +709,59 @@ pub async fn api_save_transcript_config<R: Runtime>(
     )
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+pub struct RemoteWhisperSettings {
+    pub url: String,
+    pub model: String,
+    #[serde(rename = "apiKey")]
+    pub api_key: String,
+}
+
+/// Model name + API key for the remote Whisper provider (empty strings when unset).
+#[tauri::command]
+pub async fn api_get_remote_whisper_settings<R: Runtime>(
+    _app: AppHandle<R>,
+    state: tauri::State<'_, AppState>,
+) -> Result<RemoteWhisperSettings, String> {
+    let pool = state.db_manager.pool();
+    let url = SettingsRepository::get_remote_whisper_url(pool)
+        .await
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
+    let model = SettingsRepository::get_remote_whisper_model(pool)
+        .await
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
+    let api_key = SettingsRepository::get_transcript_api_key(pool, "remoteWhisper")
+        .await
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
+    Ok(RemoteWhisperSettings { url, model, api_key })
+}
+
+/// Saves the remote Whisper model name + API key. Empty values clear them.
+#[tauri::command]
+pub async fn api_save_remote_whisper_settings<R: Runtime>(
+    _app: AppHandle<R>,
+    state: tauri::State<'_, AppState>,
+    url: String,
+    model: String,
+    api_key: String,
+) -> Result<(), String> {
+    log_info!(
+        "Saving remote Whisper settings (url set: {}, model set: {}, api key set: {})",
+        !url.trim().is_empty(),
+        !model.trim().is_empty(),
+        !api_key.trim().is_empty()
+    );
+    SettingsRepository::save_remote_whisper_settings(state.db_manager.pool(), &url, &model, &api_key)
+        .await
+        .map_err(|e| {
+            log_error!("Failed to save remote Whisper settings: {}", e);
+            e.to_string()
+        })
+}
+
 #[tauri::command]
 pub async fn api_get_transcript_api_key<R: Runtime>(
     _app: AppHandle<R>,
